@@ -811,7 +811,7 @@ class _Area:
 class _Report:
     def __init__(self, count, *areas):
         self.count = count
-        areas = list(areas) + [_Area(0, 0, 0, 0, 0, 0)] * (4 - len(areas))
+        areas = list(areas) + [_Area(0, 0, 0, 0, -600, 600)] * (4 - len(areas))
         self.area_1, self.area_2, self.area_3, self.area_4 = areas
 
 
@@ -956,3 +956,19 @@ def test_mmwave_listener_on_real_cluster():
     assert listener.reports["interference"] == {"count": 0, "areas": []}
     cluster.remove_listener(listener)
     assert not cluster._listeners or listener not in [l for l, _ in cluster._listeners.values()]
+
+
+def test_mmwave_empty_slots_as_the_switch_sends_them():
+    """Live answer of the Sunroom VZM32-SN on 2026-12-19: count 4, no area set."""
+    from custom_components.custom_device_page_components import mmwave
+    empty = _Area(0, 0, 0, 0, -600, 600)
+    inter = mmwave.parse_area_report(_Report(4, empty, empty, empty, empty))
+    assert inter == {"count": 0, "areas": []}
+    det = mmwave.parse_area_report(_Report(4, _Area(-253, 0, 0, 600, -100, 100), empty, empty, empty))
+    assert det == {"count": 1, "areas": [
+        {"slot": 1, "x_min": -253, "x_max": 0, "y_min": 0, "y_max": 600, "z_min": -100, "z_max": 100}]}
+    lines = mmwave.summary_lines({"interference": inter, "detection": det,
+                                  "stay": mmwave.parse_area_report(_Report(4, empty, empty, empty, empty))})
+    assert lines == ["Interference area: none stored.",
+                     "Detection area: width -253 to 0, depth 0 to 600, height -100 to 100 cm.",
+                     "Stay areas: none."]
