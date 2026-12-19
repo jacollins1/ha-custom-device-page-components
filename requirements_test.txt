@@ -1,2 +1,3 @@
 pytest-homeassistant-custom-component
 zigpy
+zha-quirks

@@ -8,13 +8,13 @@ const connection = { sendMessagePromise: async (m) => { sent.push(m); return { c
 const hass = { config: { version: "2026.10.4" }, devices: { dev1: {} }, connection,
   entities: { "number.cfg": { device_id: "dev1", entity_category: "config" }, "light.main": { device_id: "dev1", entity_category: null }, "number.other": { device_id: "dev2", entity_category: "config" } },
   states: { "number.cfg": { entity_id: "number.cfg", state: "40", attributes: { friendly_name: "Switch Minimum level", unit_of_measurement: "%" } } },
-  callWS: async (m) => { calls.push(m); if (m.type.endsWith("/device")) return { version: "0.1.0", confirm_config_changes: true, components: [
+  callWS: async (m) => { calls.push(m); if (m.type.endsWith("/mmwave_read")) return { areas: {}, lines: ["Interference area: none stored. The switch stores one only where something moved during the scan.", "Stay areas: none."] }; if (m.type.endsWith("/device")) return { version: "0.1.0", confirm_config_changes: true, components: [
     { id: "related", type: "related", title: "Related", order: 0, related: { helpers: [], entries: [{ title: "Kitchen AL", subtitle: "Adaptive Lighting", link: { kind: "url", url: "/config/integrations/integration/adaptive_lighting#config_entry=x" } }], dashboards: [] } },
     { id: "s1", type: "query", title: "Lights", order: 5, style: "table", empty_text: "", labels: ["Entity", "State"], rows: [{ cells: ["light.a", "on"], key: "k1", link: { kind: "more_info", entity_id: "light.a" } }], actions: [{ index: 0, label: "Toggle", confirm: true, confirm_text: "Sure?" }], truncated: false, error: null },
     { id: "s2", type: "query", title: "Nearby", order: 6, style: "list", empty_text: "", labels: ["Name", "Integration", "Model", "Labels"], rows: [{ cells: ["Fan", "tplink", "", "fan", "c5", "c6", "c7", "c8", "c9"], key: "k2", link: { kind: "url", url: "/config/devices/device/d2" } }], actions: [], truncated: false, error: null },
     { id: "c3", type: "query", title: "RightCol", order: 1, column: 3, style: "list", empty_text: "", labels: ["A"], rows: [{ cells: ["r3"], key: "k3", link: null }], actions: [], truncated: false, error: null },
     { id: "c2", type: "query", title: "MiddleCol", order: 2, column: 2, style: "list", empty_text: "", labels: ["A"], rows: [{ cells: ["r2"], key: "k4", link: null }], actions: [], truncated: false, error: null },
-    { id: "mmwave", type: "mmwave", title: "mmWave interference area", order: 30, column: 3, description: "Store what is moving", sent_text: "Sent — watch for the orange LED (~20 s)",
+    { id: "mmwave", type: "mmwave", title: "mmWave interference area", order: 30, column: 3, description: "Store what is moving", sent_text: "Sent — watch for the orange LED (~20 s)", readback: true, read_delay: { generate: 0.3, clear: 0.05 }, read_label: "Show stored areas",
       buttons: [{ command: "generate", label: "Generate interference area", confirm_text: "Scans about 20 seconds, LED pulses orange. Undo: Clear interference area." },
                 { command: "clear", label: "Clear interference area", confirm_text: "Removes the stored interference area." }] }] }; return {}; } };
 // Fake device page with the layout of the current frontend.
@@ -129,7 +129,28 @@ mmCard().querySelector('button[data-mm-go="1"]').click();
 await new Promise(r => setTimeout(r, 20));
 const mmCall = calls.slice(mmBefore).find(c => c.type.endsWith("/mmwave_command"));
 if (!mmCall || mmCall.command !== "generate" || mmCall.confirmed !== true || mmCall.device_id !== "dev1") throw new Error("mmWave command wrong: " + JSON.stringify(mmCall));
-if (!mmCard().innerHTML.includes("watch for the orange LED")) throw new Error("mmWave sent note missing");
+// read-back card: a countdown, then exactly one read with after=generate, then the switch's answer
+if (!mmCard().innerHTML.includes("Reading its areas back in")) throw new Error("mmWave countdown missing");
+if (!mmCard().querySelector('button[data-mm="read"]').disabled) throw new Error("buttons not disabled while waiting");
+if (calls.slice(mmBefore).some(c => c.type.endsWith("/mmwave_read"))) throw new Error("read before the scan finished");
+await new Promise(r => setTimeout(r, 500));
+let reads = calls.slice(mmBefore).filter(c => c.type.endsWith("/mmwave_read"));
+if (reads.length !== 1 || reads[0].after !== "generate" || reads[0].device_id !== "dev1") throw new Error("mmWave read wrong: " + JSON.stringify(reads));
+if (!mmCard().innerHTML.includes("Interference area: none stored.")) throw new Error("mmWave result missing");
+if (mmCard().innerHTML.includes("Reading its areas back")) throw new Error("countdown left after the result");
+// Show stored areas: read-only, no confirmation, no after
+mmCard().querySelector('button[data-mm="read"]').click();
+await new Promise(r => setTimeout(r, 20));
+reads = calls.slice(mmBefore).filter(c => c.type.endsWith("/mmwave_read"));
+if (reads.length !== 2 || "after" in reads[1]) throw new Error("Show stored areas wrong: " + JSON.stringify(reads));
+if (calls.slice(mmBefore).filter(c => c.type.endsWith("/mmwave_command")).length !== 1) throw new Error("read sent a command");
+// Clear: confirmed, then read back with after=clear
+mmCard().querySelector('button[data-mm="clear"]').click();
+await new Promise(r => setTimeout(r, 10));
+mmCard().querySelector('button[data-mm-go="1"]').click();
+await new Promise(r => setTimeout(r, 200));
+reads = calls.slice(mmBefore).filter(c => c.type.endsWith("/mmwave_read"));
+if (reads.length !== 3 || reads[2].after !== "clear") throw new Error("clear read-back wrong: " + JSON.stringify(reads));
 // unknown layout -> failure report
 const p2 = w.document.createElement("ha-config-device-page");
 p2.hass = hass; p2.deviceId = "dev1"; w.document.body.appendChild(p2);
