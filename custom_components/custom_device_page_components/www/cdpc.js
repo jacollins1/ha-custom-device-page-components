@@ -438,12 +438,15 @@ class CdpcDeviceComponents extends HTMLElement {
       .join("");
   }
 
-  // Inovelli mmWave: Generate / Clear interference area. Always confirmed;
-  // after the switch acknowledges, a short "Sent" note (the switch reports
-  // nothing back about the stored map, so nothing more is claimed).
+  // Inovelli mmWave: Generate / Clear interference area. Always confirmed.
+  // On a VZM32-SN (comp.readback) the card then reads the switch's stored
+  // areas back (after the ~20 s scan for Generate) and shows what it reports;
+  // "Show stored areas" reads them at any time (read-only, no confirmation).
+  // A VZW32-SN can't report them, so it gets a short "Sent" note only.
   _mmwave(comp) {
     const st = this._mmState || (this._mmState = {});
     const desc = comp.description ? `<div class="note" style="margin:0 0 8px">${esc(comp.description)}</div>` : "";
+    const busy = st.phase === "waiting" || st.phase === "reading";
     const buttons = comp.buttons
       .map((b) => {
         const s = st[b.command];
@@ -452,12 +455,52 @@ class CdpcDeviceComponents extends HTMLElement {
             <button class="danger" data-mm="${esc(b.command)}" data-mm-go="1">${esc(b.label)}</button>
             <button data-mm-cancel="${esc(b.command)}">Cancel</button>`;
         if (s === "busy") return `<button disabled>${esc(b.label)}…</button>`;
-        return `<button data-mm="${esc(b.command)}">${esc(b.label)}</button>`;
+        return `<button data-mm="${esc(b.command)}"${busy ? " disabled" : ""}>${esc(b.label)}</button>`;
       })
       .join(" ");
-    const note = st.sent ? `<div class="note">${esc(comp.sent_text)}</div>` : "";
+    const read = comp.readback
+      ? ` <button data-mm="read"${busy ? " disabled" : ""}>${esc(comp.read_label || "Show stored areas")}</button>`
+      : "";
+    let note = "";
+    if (st.phase === "waiting") {
+      const left = Math.max(0, Math.ceil((st.readAt - Date.now()) / 1000));
+      const scan = st.after === "generate" ? "The switch is scanning (~20 s). " : "";
+      note = `<div class="note">Sent. ${scan}Reading its areas back in ${left} s…</div>`;
+    } else if (st.phase === "reading") {
+      note = `<div class="note">Reading the switch's stored areas…</div>`;
+    } else if (st.phase === "result") {
+      note = `<div class="mm-result" style="margin-top:8px;font-size:14px">${st.lines
+        .map((l) => `<div>${esc(l)}</div>`)
+        .join("")}</div>`;
+    } else if (st.sent) {
+      note = `<div class="note">${esc(comp.sent_text)}</div>`;
+    }
     const err = st.error ? `<div class="error">${esc(st.error)}</div>` : "";
-    return `${desc}<div class="acts">${buttons}</div>${note}${err}`;
+    return `${desc}<div class="acts">${buttons}${read}</div>${note}${err}`;
+  }
+
+  _mmComp() {
+    const comps = (this._store && this._store.data && this._store.data.components) || [];
+    return comps.find((c) => c.type === "mmwave") || {};
+  }
+
+  async _mmRead(after) {
+    const st = this._mmState || (this._mmState = {});
+    clearInterval(this._mmTick);
+    st.phase = "reading";
+    st.error = null;
+    this._render();
+    try {
+      const msg = { type: `${DOMAIN}/mmwave_read`, device_id: this._deviceId };
+      if (after) msg.after = after;
+      const res = await this._hass.callWS(msg);
+      st.lines = res.lines || [];
+      st.phase = "result";
+    } catch (err) {
+      st.phase = null;
+      st.error = (err && err.message) || String(err);
+    }
+    this._render();
   }
 
   async _mmClick(t) {
@@ -468,16 +511,23 @@ class CdpcDeviceComponents extends HTMLElement {
       return;
     }
     const command = t.dataset.mm;
+    if (command === "read") {
+      st.sent = false;
+      await this._mmRead(null);
+      return;
+    }
     if (t.dataset.mmGo !== "1") {
       for (const k of ["generate", "clear"]) if (st[k] === "confirm") delete st[k];
       st[command] = "confirm";
       st.sent = false;
       st.error = null;
+      if (st.phase === "result") st.phase = null;
       this._render();
       return;
     }
     st[command] = "busy";
     this._render();
+    const comp = this._mmComp();
     try {
       await this._hass.callWS({
         type: `${DOMAIN}/mmwave_command`,
@@ -485,16 +535,27 @@ class CdpcDeviceComponents extends HTMLElement {
         command,
         confirmed: true,
       });
-      st.sent = true;
+      delete st[command];
       clearTimeout(this._mmTimer);
-      this._mmTimer = setTimeout(() => {
-        st.sent = false;
-        this._render();
-      }, 30000);
+      clearInterval(this._mmTick);
+      if (comp.readback) {
+        const delay = ((comp.read_delay || {})[command] ?? 30) * 1000;
+        st.phase = "waiting";
+        st.after = command;
+        st.readAt = Date.now() + delay;
+        this._mmTick = setInterval(() => this._render(), 1000);
+        this._mmTimer = setTimeout(() => this._mmRead(command), delay);
+      } else {
+        st.sent = true;
+        this._mmTimer = setTimeout(() => {
+          st.sent = false;
+          this._render();
+        }, 30000);
+      }
     } catch (err) {
+      delete st[command];
       st.error = (err && err.message) || String(err);
     }
-    delete st[command];
     this._render();
   }
 

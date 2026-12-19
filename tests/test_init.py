@@ -7,6 +7,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.config_entries import ConfigSubentryData
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.setup import async_setup_component
 
@@ -712,7 +713,7 @@ async def test_mmwave_payloads(hass, setup):
 
 
 async def test_mmwave_policy_allow_and_deny(hass, setup):
-    """Only control_id / value 1 and 3, only the right shape, model and device."""
+    """Only control_id 1, 2 (ZHA) and 3, only the right shape, model and device."""
     from custom_components.custom_device_page_components import mmwave
     from custom_components.custom_device_page_components.actions import action_level, mmwave_call_allowed
     vzm, vzw = _mm_devices(hass)
@@ -728,8 +729,9 @@ async def test_mmwave_policy_allow_and_deny(hass, setup):
         return mmwave_call_allowed("zwave_js", "set_config_parameter", data,
                                    target or {"device_id": vzw.id}, model, vzw)
 
-    assert zha(1) and zha(3) and zw(1) and zw(3)
-    for bad in (0, 2, 4, 5, 6, 255, "1", 1.0, None, True):
+    assert zha(1) and zha(2) and zha(3) and zw(1) and zw(3)
+    assert not zw(2)  # Obtain_areas: ZHA only
+    for bad in (0, 4, 5, 6, 255, "1", "2", 1.0, 2.0, None, True):
         assert not zha(bad), bad
         assert not zw(bad), bad
     assert not zha(1, cluster_id=64561)
@@ -799,3 +801,158 @@ async def test_mmwave_websocket_and_page(hass, setup, hass_ws_client, hass_admin
     assert calls[-1].domain == "zwave_js" and calls[-1].data["parameter"] == 111 and calls[-1].data["value"] == 3
     assert calls[-1].data["device_id"] == vzw.id  # target merged into the call by HA
     assert len(calls) == 2
+
+
+class _Area:
+    def __init__(self, *b):
+        self.x_min, self.x_max, self.y_min, self.y_max, self.z_min, self.z_max = b
+
+
+class _Report:
+    def __init__(self, count, *areas):
+        self.count = count
+        areas = list(areas) + [_Area(0, 0, 0, 0, 0, 0)] * (4 - len(areas))
+        self.area_1, self.area_2, self.area_3, self.area_4 = areas
+
+
+class _FakeCluster:
+    """Answers Obtain_areas like the Sunroom switch did on 2026-12-19."""
+
+    def __init__(self, interference, reply=True):
+        self.listeners = []
+        self.interference = interference
+        self.reply = reply
+
+    def add_listener(self, listener):
+        self.listeners.append(listener)
+
+    def remove_listener(self, listener):
+        self.listeners.remove(listener)
+
+    def answer(self):
+        if not self.reply:
+            return
+        for listener in list(self.listeners):
+            listener.cluster_command(1, 0x01, object())  # target info: ignored
+            listener.cluster_command(2, 0x02, self.interference)
+            listener.cluster_command(3, 0x03, _Report(1, _Area(-300, 0, 0, 360, -75, 75)))
+            listener.cluster_command(4, 0x04, _Report(0))
+
+
+async def test_mmwave_read_back(hass, setup, hass_ws_client, hass_admin_user, monkeypatch):
+    """Obtain_areas is sent as the presser; the three reports are read and summarised."""
+    from homeassistant.core import ServiceCall
+    from custom_components.custom_device_page_components import mmwave
+    vzm, vzw = _mm_devices(hass)
+    cluster = _FakeCluster(_Report(0))
+    monkeypatch.setattr(mmwave, "_mmwave_cluster", lambda hass, ieee: cluster if ieee == ZHA_IEEE else None)
+    calls: list[ServiceCall] = []
+
+    async def record(call: ServiceCall) -> None:
+        calls.append(call)
+        if call.data["params"]["control_id"] == 2:
+            hass.loop.call_soon(cluster.answer)
+
+    hass.services.async_register("zha", "issue_zigbee_cluster_command", record)
+    client = await hass_ws_client(hass)
+
+    async def ws(**msg):
+        await client.send_json_auto_id(msg)
+        return await client.receive_json()
+
+    page = await ws(type=f"{DOMAIN}/device", device_id=vzm.id)
+    mm = [c for c in page["result"]["components"] if c["type"] == "mmwave"][0]
+    assert mm["readback"] is True and mm["read_delay"] == {"generate": 30, "clear": 3}
+    page = await ws(type=f"{DOMAIN}/device", device_id=vzw.id)
+    mm = [c for c in page["result"]["components"] if c["type"] == "mmwave"][0]
+    assert mm["readback"] is False and "can't report" in mm["sent_text"]
+
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzm.id, after="generate")
+    assert r["success"], r
+    assert calls[-1].data["params"] == {"control_id": 2} and calls[-1].context.user_id == hass_admin_user.id
+    assert r["result"]["areas"]["interference"] == {"count": 0, "areas": []}
+    assert r["result"]["areas"]["detection"]["areas"] == [
+        {"slot": 1, "x_min": -300, "x_max": 0, "y_min": 0, "y_max": 360, "z_min": -75, "z_max": 75}]
+    assert r["result"]["lines"] == [
+        "Interference area: none stored. The switch stores one only where something moved during the scan.",
+        "Detection area: width -300 to 0, depth 0 to 360, height -75 to 75 cm.",
+        "Stay areas: none.",
+    ]
+    assert cluster.listeners == []  # listener removed
+
+    cluster.interference = _Report(1, _Area(-50, 120, 0, 200, -100, 100))
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzm.id, after="generate")
+    assert r["result"]["lines"][:2] == [
+        "Interference area stored: 1 area.",
+        "Area 1: width -50 to 120, depth 0 to 200, height -100 to 100 cm.",
+    ]
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzm.id, after="clear")
+    assert r["result"]["lines"][0] == "Not cleared: the switch still reports 1 interference area."
+    cluster.interference = _Report(0)
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzm.id, after="clear")
+    assert r["result"]["lines"][0] == "Interference area cleared: the switch reports none stored."
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzm.id)
+    assert r["result"]["lines"][0] == "Interference area: none stored."
+
+    # Z-Wave and other devices: refused, nothing sent
+    n = len(calls)
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzw.id)
+    assert not r["success"] and r["error"]["code"] == "not_allowed"
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=setup["dev"].id)
+    assert not r["success"]
+    assert len(calls) == n
+    with pytest.raises(ActionRefused):
+        mmwave.build_call(vzw, "read")
+
+    # no answer: a clear error, listener removed
+    cluster.reply = False
+    with pytest.raises(HomeAssistantError, match="did not report"):
+        await mmwave.async_read_areas(hass, vzm.id, hass_admin_user.id, timeout=0.05)
+    assert cluster.listeners == []
+
+    # ZHA not loaded: a clear error, nothing sent
+    monkeypatch.setattr(mmwave, "_mmwave_cluster", lambda hass, ieee: None)
+    n = len(calls)
+    r = await ws(type=f"{DOMAIN}/mmwave_read", device_id=vzm.id)
+    assert not r["success"] and r["error"]["code"] == "read_failed" and len(calls) == n
+
+
+def test_mmwave_parse_real_schema():
+    """The parser reads the report exactly as zigpy deserialises it from the wire."""
+    from custom_components.custom_device_page_components import mmwave
+    quirk = pytest.importorskip("zhaquirks.inovelli")
+    import zigpy.types as zt
+    cluster = quirk.InovelliVZM32SNMMWaveCluster
+    for cmd_id, kind in mmwave.REPORTS.items():
+        assert cluster.client_commands[cmd_id].name == f"report_{kind}_area"
+    schema = cluster.client_commands[0x02].schema
+    # count=1, area_1 = (-50, 120, 0, 200, -100, 100), areas 2-4 empty; int16 little-endian
+    payload = bytes([1]) + b"".join(zt.int16s(v).serialize() for v in (-50, 120, 0, 200, -100, 100)) + bytes(36)
+    args, rest = schema.deserialize(payload)
+    assert rest == b""
+    assert mmwave.parse_area_report(args) == {"count": 1, "areas": [
+        {"slot": 1, "x_min": -50, "x_max": 120, "y_min": 0, "y_max": 200, "z_min": -100, "z_max": 100}]}
+
+
+def test_mmwave_listener_on_real_cluster():
+    """A real quirk cluster delivers the report to the listener as zigpy does."""
+    from unittest.mock import MagicMock
+    from custom_components.custom_device_page_components import mmwave
+    quirk = pytest.importorskip("zhaquirks.inovelli")
+    import zigpy.types as zt
+    from zigpy.zcl import foundation
+    endpoint = MagicMock()
+    endpoint.device.manufacturer = "Inovelli"
+    cluster = quirk.InovelliVZM32SNMMWaveCluster(endpoint, is_server=True)
+    listener = mmwave._AreaListener()
+    cluster.add_listener(listener)
+    payload = bytes([0]) + bytes(48)
+    for cmd_id in (0x02, 0x03, 0x04):
+        args, _ = cluster.client_commands[cmd_id].schema.deserialize(payload)
+        hdr = foundation.ZCLHeader.cluster(tsn=7, command_id=cmd_id, manufacturer=0x122F,
+                                           direction=foundation.Direction.Server_to_Client)
+        cluster.handle_message(hdr, args)
+    assert listener.done.is_set()
+    assert listener.reports["interference"] == {"count": 0, "areas": []}
+    cluster.remove_listener(listener)
+    assert not cluster._listeners or listener not in [l for l, _ in cluster._listeners.values()]

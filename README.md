@@ -46,8 +46,14 @@ stops appearing (device pages keep working) and Home Assistant shows a
   interference area*. Generate tells the switch's mmWave module to scan the
   room (about 20 s, LED bar pulses orange) and store whatever is moving —
   HVAC airflow, fans, curtains, **and anyone in view** — as interference it
-  then ignores. Each button asks for confirmation; the undo is Clear. The
-  switch acknowledges the command but reports nothing about the stored map.
+  then ignores. Each button asks for confirmation; the undo is Clear.
+  On a VZM32-SN the card then reads the switch's stored areas back (30 s
+  after Generate, once the scan is done; 3 s after Clear) and shows what the
+  switch reports: how many interference areas it stored and their bounds,
+  its detection area and its stay areas. A scan that saw nothing moving
+  stores nothing, and the card says so. *Show stored areas* reads them at any
+  time without changing anything. The VZW32-SN (Z-Wave) can't report its
+  areas, so its card only says the command was sent.
 
 **Confirm config changes** (option, off by default): when on, changing any
 control in a device page's *Configuration* section first asks **Save
@@ -145,10 +151,14 @@ to its own device page.
 - **One narrow exception for the Inovelli mmWave card**: it may send exactly
   `zwave_js.set_config_parameter` (parameter 111, value 1 or 3) to a
   VZW32-SN, and `zha.issue_zigbee_cluster_command` (cluster 0xFC32,
-  endpoint 1, command 0, `control_id` 1 or 3) to a VZM32-SN, built from the
-  open device page and re-checked on the server. Factory reset (0), reset
-  detection area (4) and the other values stay blocked, and row actions still
-  can't call either action.
+  endpoint 1, command 0, `control_id` 1, 2 or 3) to a VZM32-SN, built from
+  the open device page and re-checked on the server. 2 is *Obtain areas*, a
+  read-only query (Z-Wave has no equivalent). Factory reset (0), reset
+  detection area (4), clear stay areas (5) and the other values stay blocked,
+  and row actions still can't call either action. To read the answer the
+  integration listens on ZHA's zigpy cluster for up to 10 s (ZHA fires no
+  event for these reports); if a ZHA update changes those internals, the read
+  says "ZHA not available" and Generate / Clear keep working.
 - **Administrators only.** Device pages are admin-only in Home Assistant; every
   command of this integration checks for an administrator too.
 - **Warnings before destructive changes**: turning a built-in off lists the

@@ -30,6 +30,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_run_action)
     websocket_api.async_register_command(hass, ws_attach_report)
     websocket_api.async_register_command(hass, ws_mmwave_command)
+    websocket_api.async_register_command(hass, ws_mmwave_read)
 
 
 @websocket_api.require_admin
@@ -139,3 +140,33 @@ async def ws_mmwave_command(
         return
     connection.send_result(msg["id"], {"sent": True})
 
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/mmwave_read",
+        vol.Required("device_id"): str,
+        vol.Optional("after"): vol.In(["generate", "clear"]),
+    }
+)
+@websocket_api.async_response
+async def ws_mmwave_read(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Inovelli VZM32-SN: read the stored areas back (read-only)."""
+    runtime = _runtime(hass)
+    if runtime is None or not runtime.entry.options.get(CONF_MMWAVE, True):
+        connection.send_error(msg["id"], "not_allowed", "The mmWave component is turned off")
+        return
+    try:
+        areas = await mmwave.async_read_areas(hass, msg["device_id"], connection.user.id)
+    except ActionRefused as err:
+        connection.send_error(msg["id"], "not_allowed", str(err))
+        return
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "read_failed", str(err))
+        return
+    connection.send_result(
+        msg["id"], {"areas": areas, "lines": mmwave.summary_lines(areas, msg.get("after"))}
+    )

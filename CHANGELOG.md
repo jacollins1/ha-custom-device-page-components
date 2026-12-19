@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10 — 2026-12-19
+
+- Inovelli mmWave card (VZM32-SN on ZHA): after *Generate* or *Clear*, the card reads the switch's stored areas back and shows the result instead of only "Sent". After Generate it waits 30 s for the ~20 s scan to finish, then shows how many interference areas the switch stored and their bounds (width, depth, height in cm), or that none was stored because nothing moved during the scan. After Clear it confirms the switch reports none, or says it still reports some. The detection area and stay-area count are shown too.
+- New *Show stored areas* button on the same card: a read-only query of what the switch has stored now. No confirmation, changes nothing.
+- Safety: the narrow mmWave allow now also accepts `control_id` 2 (*Obtain areas*, read-only) on ZHA only. Z-Wave stays at values 1 and 3; factory reset (0), reset detection area (4) and clear stay areas (5) stay blocked.
+- How it reads: the switch answers with three manufacturer reports (0x02 interference, 0x03 detection, 0x04 stay areas) that ZHA does not turn into events, so the integration listens on ZHA's zigpy cluster for up to 10 s during the read, then stops. If ZHA's internals change, the read reports "ZHA not available" and Generate / Clear keep working.
+- VZW32-SN (Z-Wave JS): unchanged behaviour; the note now says the switch can't report its stored area back.
+
 ## 0.1.9 — 2026-11-07
 
 - New built-in **Inovelli mmWave interference area** card on Inovelli VZM32-SN (ZHA) and VZW32-SN (Z-Wave JS) device pages: *Generate interference area* stores what is moving in the room now (HVAC airflow, fans, curtains) as interference; *Clear interference area* removes it. Always confirmed; runs as the person who pressed it; admin only. Options: on/off (default on) and column (default 3).
