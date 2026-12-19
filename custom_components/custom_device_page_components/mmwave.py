@@ -186,16 +186,33 @@ def _field(args: Any, name: str, index: int) -> Any:
         return args[index]
 
 
+def _is_empty(bounds: dict[str, int]) -> bool:
+    """An unused slot: the switch reports it as a box with no width or depth.
+
+    Seen live on 2026-12-19 (VZM32-SN, firmware of that date): every unused
+    slot reads width 0 to 0, depth 0 to 0, height -600 to 600, and the
+    report's count field was 4 with no area set, so the count is not used.
+    """
+    return (
+        bounds["x_max"] <= bounds["x_min"]
+        or bounds["y_max"] <= bounds["y_min"]
+        or bounds["z_max"] <= bounds["z_min"]
+    )
+
+
 def parse_area_report(args: Any) -> dict[str, Any]:
-    """{count, areas}: the count the switch reports and its non-empty areas."""
-    count = int(_field(args, "count", 0))
+    """{count, areas}: the number of real areas and the areas themselves.
+
+    count is the number of areas with a width, depth and height; the
+    switch's own count field is not used (see _is_empty).
+    """
     areas = []
     for i in range(1, 5):
         area = _field(args, f"area_{i}", i)
         bounds = {axis: int(_field(area, axis, n)) for n, axis in enumerate(AXES)}
-        if any(bounds.values()):
+        if not _is_empty(bounds):
             areas.append({"slot": i, **bounds})
-    return {"count": count, "areas": areas}
+    return {"count": len(areas), "areas": areas}
 
 
 class _AreaListener:

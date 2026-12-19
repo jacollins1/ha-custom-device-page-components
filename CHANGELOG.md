@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 — 2026-12-19
+
+- Fix: the mmWave card's read-back counted the switch's unused slots as stored areas ("4 areas stored" with none set). The switch reports an unused slot as a box with no width or depth (width 0 to 0, depth 0 to 0, height -600 to 600), and its own count field read 4 with nothing set. An area now counts only when it has a width, a depth and a height, and the count shown is the number of such areas.
+
 ## 0.1.10 — 2026-12-19
 
 - Inovelli mmWave card (VZM32-SN on ZHA): after *Generate* or *Clear*, the card reads the switch's stored areas back and shows the result instead of only "Sent". After Generate it waits 30 s for the ~20 s scan to finish, then shows how many interference areas the switch stored and their bounds (width, depth, height in cm), or that none was stored because nothing moved during the scan. After Clear it confirms the switch reports none, or says it still reports some. The detection area and stay-area count are shown too.
