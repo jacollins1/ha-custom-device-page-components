@@ -159,16 +159,20 @@ async def async_run_action(
 #
 # The row-action policy above keeps blocking zwave_js.set_config_parameter,
 # zha.issue_zigbee_cluster_command and anything named "clear"/"reset". The
-# built-in mmWave card may send exactly two commands, and only these shapes:
+# built-in mmWave card may send only these commands and shapes:
 #
 # - zwave_js.set_config_parameter, parameter 111, value 1 or 3, targeting
 #   one VZW32-SN device by device_id;
 # - zha.issue_zigbee_cluster_command on cluster 64562 (0xFC32), endpoint 1,
-#   server command 0, params {"control_id": 1 or 3}, for one VZM32-SN by IEEE.
+#   server command 0, params {"control_id": 1, 2 or 3}, for one VZM32-SN by
+#   IEEE. 2 (Obtain_areas) is read-only: the switch reports its stored areas.
 #
-# Values 0 (factory reset), 2, 4 (reset detection area) and 5 stay blocked.
+# Values 0 (factory reset), 4 (reset detection area) and 5 (clear stay areas)
+# stay blocked, and so does every value but 1 and 3 on Z-Wave.
 
-MMWAVE_ALLOWED_VALUES = frozenset({1, 3})
+MMWAVE_ALLOWED_VALUES = frozenset({1, 3})  # Generate, Clear (both protocols)
+MMWAVE_ZHA_READ_VALUE = 2  # Obtain_areas (ZHA only, read-only)
+MMWAVE_ZHA_ALLOWED_VALUES = MMWAVE_ALLOWED_VALUES | {MMWAVE_ZHA_READ_VALUE}
 
 
 def _exact_int(value: Any) -> int | None:
@@ -183,7 +187,7 @@ def mmwave_call_allowed(
     model: str | None,
     device: Any,
 ) -> bool:
-    """True only for the two Generate/Clear calls on the right device."""
+    """True only for Generate / Clear (and the ZHA area read) on the right device."""
     if domain == "zwave_js" and service == "set_config_parameter":
         return (
             model == "VZW32-SN"
@@ -210,6 +214,6 @@ def mmwave_call_allowed(
             and data.get("command_type") == "server"
             and isinstance(params, dict)
             and set(params) == {"control_id"}
-            and _exact_int(params.get("control_id")) in MMWAVE_ALLOWED_VALUES
+            and _exact_int(params.get("control_id")) in MMWAVE_ZHA_ALLOWED_VALUES
         )
     return False

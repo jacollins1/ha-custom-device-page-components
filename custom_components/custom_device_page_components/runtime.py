@@ -152,7 +152,9 @@ class Runtime:
             )
         if opts.get(CONF_MMWAVE, True) and mmwave.is_mmwave_device(device):
             comps.append(
-                mmwave.component_payload(30, _column(opts.get(CONF_MMWAVE_COLUMN, 3)))
+                mmwave.component_payload(
+                    30, _column(opts.get(CONF_MMWAVE_COLUMN, 3)), device
+                )
             )
         available = self.snapshot.device_available(device_id)
         for sub_id, spec in self.components:
